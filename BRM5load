@@ -1,0 +1,158 @@
+--[[
+    Tokai loader for BRM5.
+    1. UNC check: counts how many of the UNC functions below the executor has.
+       Under MIN_UNC the script is not fetched and not run.
+    2. Picks the PC or the Mobile build of BRM5, fetches it and runs it.
+]]
+
+local MIN_UNC = 80
+local SCRIPT_PC = "https://raw.githubusercontent.com/longtokaiikari-source/Tokaiscript-RBLX/refs/heads/main/BRM5(PC)"
+local SCRIPT_MOBILE = "https://raw.githubusercontent.com/longtokaiikari-source/Tokaiscript-RBLX/refs/heads/main/BRM5(Mobile)"
+
+-- The UNC functions the check looks for. Dotted names are looked up inside their table (debug.getupvalue).
+local UNC_FUNCTIONS = {
+    "cache.invalidate", "cache.iscached", "cache.replace", "cloneref", "compareinstances",
+    "checkcaller", "clonefunction", "getcallingscript", "hookfunction", "hookmetamethod",
+    "iscclosure", "islclosure", "isexecutorclosure", "newcclosure", "restorefunction",
+    "getgenv", "getrenv", "getsenv", "getreg", "getgc", "getinstances", "getnilinstances",
+    "getloadedmodules", "getconnections", "getscripts", "getscriptclosure", "getscripthash",
+    "getscriptbytecode", "identifyexecutor", "getthreadidentity", "setthreadidentity",
+    "readfile", "writefile", "isfile", "isfolder", "makefolder", "delfolder", "delfile",
+    "listfiles", "appendfile", "loadfile",
+    "request",
+    "iskeypressed", "ismouse1pressed", "ismouse2pressed", "mouse1click", "mouse1press", "mouse1release",
+    "mousemoverel", "mousescroll",
+    "gethui", "fireclickdetector", "fireproximityprompt", "firetouchinterest", "firesignal", "getcustomasset",
+    "getrawmetatable", "setrawmetatable", "getnamecallmethod", "setnamecallmethod", "setreadonly", "isreadonly",
+    "loadstring", "setclipboard", "getclipboard", "setfpscap",
+    "rconsoleprint", "rconsoleclear", "rconsolecreate", "rconsoleinput",
+    "debug.getupvalue", "debug.setupvalue", "debug.getconstants", "debug.getstack", "debug.getinfo", "debug.getproto",
+}
+
+local genv = (getgenv and getgenv()) or _G
+
+local function notify(text)
+    print("[Tokai] " .. text)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "Tokai Loader",
+            Text = text,
+            Duration = 8,
+        })
+    end)
+end
+
+-- Follows a dotted name through the tables: "debug.getupvalue" -> debug -> getupvalue.
+local function lookupIn(root, name)
+    local ok, value = pcall(function()
+        local current = root
+        for part in string.gmatch(name, "[^%.]+") do
+            current = current[part]
+            if current == nil then
+                return nil
+            end
+        end
+        return current
+    end)
+    if ok then
+        return value
+    end
+    return nil
+end
+
+local function hasFunction(name)
+    local value = lookupIn(genv, name)
+    if value == nil then
+        value = lookupIn(_G, name)
+    end
+    return type(value) == "function"
+end
+
+local function uncScore()
+    local passed = 0
+    for _, name in ipairs(UNC_FUNCTIONS) do
+        if hasFunction(name) then
+            passed = passed + 1
+        end
+    end
+    local total = #UNC_FUNCTIONS
+    return math.floor(passed / total * 100 + 0.5), passed, total
+end
+
+local function isMobile()
+    if genv.TokaiPlatform == "Mobile" then
+        return true
+    end
+    if genv.TokaiPlatform == "PC" then
+        return false
+    end
+    local ok, uis = pcall(function()
+        return game:GetService("UserInputService")
+    end)
+    if not ok or uis == nil then
+        return false
+    end
+    return uis.TouchEnabled == true and uis.KeyboardEnabled ~= true
+end
+
+local function fetch(url)
+    local ok, body = pcall(function()
+        return game:HttpGet(url, true)
+    end)
+    if not ok then
+        return nil, tostring(body)
+    end
+    if type(body) ~= "string" or body == "" or string.sub(body, 1, 4) == "404:" then
+        return nil, "No content (check the link again)"
+    end
+    return body
+end
+
+local function main()
+    if genv.TokaiLoaderRan then
+        notify("The loader is already running.")
+        return
+    end
+
+    local score, passed, total = uncScore()
+    local executor = "hollow"
+    local okId, id = pcall(function()
+        return identifyexecutor()
+    end)
+    if okId and type(id) == "string" then
+        executor = id
+    end
+    print(string.format("[Tokai] UNC %d%% (%d/%d) - %s", score, passed, total, executor))
+
+    if score < MIN_UNC then
+        notify(string.format("UNC %d%% (below %d%%), The script will not run on this executor.", score, MIN_UNC))
+        return
+    end
+
+    genv.TokaiLoaderRan = true
+    local mobile = isMobile()
+    local url = mobile and SCRIPT_MOBILE or SCRIPT_PC
+    notify(string.format("UNC %d%%, Load... BRM5 (%s).", score, mobile and "Mobile" or "PC"))
+
+    local source, fetchErr = fetch(url)
+    if not source then
+        genv.TokaiLoaderRan = false
+        notify("Unable to download BRM5: " .. tostring(fetchErr))
+        return
+    end
+
+    local compile = genv.loadstring or loadstring
+    local chunk, compileErr = compile(source)
+    if not chunk then
+        genv.TokaiLoaderRan = false
+        notify("BRM5 compilation error: " .. tostring(compileErr))
+        return
+    end
+
+    local okRun, runErr = pcall(chunk)
+    if not okRun then
+        notify("BRM5 Encountered an error while running. : " .. tostring(runErr))
+    end
+end
+
+main()
